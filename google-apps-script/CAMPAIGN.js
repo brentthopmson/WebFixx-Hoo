@@ -1754,8 +1754,14 @@ function pauseCampaign(params) {
     if (normalized === "paused") {
       return { success: true, message: "Campaign is already paused." };
     }
-    if (normalized !== "running" && normalized !== "limit reached") {
-      return { success: false, error: "Only running or Limit Reached campaigns can be paused (current status: " + (currentStatus || "unknown") + ")." };
+    // A user pause must be accepted from ANY active/intermediate state. The old
+    // guard only allowed "running"/"limit reached", so clicking Pause while the
+    // engine was "processing"/"staged"/"resting" was rejected — the UI showed
+    // "Pause not yet confirmed" and the run kept going. Only terminal states
+    // cannot be paused ("paused" itself is handled above).
+    var nonPausable = ["completed", "error", "failed"];
+    if (nonPausable.indexOf(normalized) !== -1) {
+      return { success: false, error: "Cannot pause a " + (currentStatus || "unknown") + " campaign." };
     }
 
     const updates = {
