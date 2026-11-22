@@ -1656,8 +1656,13 @@ function updateCampaign(params) {
             var maxDurSetting = parseInt(getSettingValue("campaignMaxDurationDays"), 10);
             var maxDurDays = (!isNaN(maxDurSetting) && maxDurSetting > 0) ? maxDurSetting : 365;
             var reqDurDays = parseInt(incoming.durationDays, 10);
+            var existingDurDays = parseInt(existingSettings.durationDays, 10);
+            var durUnchanged = !isNaN(existingDurDays) && reqDurDays === existingDurDays;
             if (!isNaN(reqDurDays) && reqDurDays > 0) {
-              mergedSettings.durationDays = Math.min(reqDurDays, maxDurDays);
+              // Only constrain a NEW duration the user actually set. An edit that
+              // leaves duration untouched must not silently re-clamp a previously
+              // saved value just because the global ceiling was lowered since.
+              mergedSettings.durationDays = durUnchanged ? existingDurDays : Math.min(reqDurDays, maxDurDays);
             }
           }
           if (mergedSettings.accounts && Array.isArray(mergedSettings.accounts)) {
