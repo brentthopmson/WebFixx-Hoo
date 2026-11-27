@@ -5,6 +5,8 @@ import os
 import time
 import base64
 import threading
+import json
+import re
 from dotenv import load_dotenv
 from . import appdata_cache as _cache
 from .file_validators import validate_upload_campaign_csv
@@ -57,6 +59,7 @@ _WRITE_FUNCTIONS = {
     'updateProcess',
     'poolingOperator',
     'saveSearchParams',
+    'logout',
 }
 
 def _prune_token_cache():
@@ -167,6 +170,71 @@ def _build_cached_appdata(user_id):
     }
 
 
+_BOOTSTRAP_HEADERS = {
+    'projects': {'projectId', 'title', 'name', 'projectTitle', 'systemStatus', 'userId', 'templateTitle', 'templateCategory', 'templateType', 'createdOn', 'url', 'link'},
+    'hub': {'submissionId', 'projectId', 'type', 'email', 'category', 'platform', 'socials', 'status', 'cookieAccess', 'interactionStatus', 'title', 'possibleProvider', 'createdOn', 'userId'},
+    'settings': {'settingsKey', 'settingsValue1', 'settingsValue2', 'description', 'category'},
+    'template': {'templateId', 'id', 'name', 'templateName', 'category', 'subject', 'body', 'content', 'html', 'createdOn', 'userId'},
+}
+_BOOTSTRAP_SECRET = re.compile(r'(cookiejson|cookiefileurl|cookies|password|passwd|token|secret|apikey|api_key|authorization|credential|privatekey|accesskey|refreshkey)', re.I)
+
+
+def _sanitize_bootstrap_table(table, table_name):
+    if not isinstance(table, dict):
+        return {'headers': [], 'data': [], 'count': 0, 'success': True}
+    headers = [str(header or '') for header in table.get('headers', [])]
+    allowed = _BOOTSTRAP_HEADERS.get(table_name)
+    keep = [(index, header) for index, header in enumerate(headers)
+            if header and not _BOOTSTRAP_SECRET.search(header) and (allowed is None or header in allowed)]
+    cookie_json_index = headers.index('cookieJSON') if 'cookieJSON' in headers else -1
+    cookie_file_index = headers.index('cookieFileURL') if 'cookieFileURL' in headers else -1
+    submission_index = headers.index('submissionId') if 'submissionId' in headers else -1
+    settings_key_index = headers.index('settingsKey') if 'settingsKey' in headers else -1
+    output_headers = [header for _, header in keep]
+    if table_name == 'hub' and 'hasCookies' not in output_headers:
+        output_headers.append('hasCookies')
+    rows = []
+    for row in table.get('data', [])[-2000:]:
+        if table_name == 'hub' and submission_index >= 0 and not row[submission_index]:
+            continue
+        if table_name == 'settings' and settings_key_index >= 0:
+            key = str(row[settings_key_index] or '')
+            if _BOOTSTRAP_SECRET.search(key) or not re.match(r'^(allow|campaign|maxAccounts|social|email|interaction|smtp)', key, re.I):
+                continue
+        clean = []
+        for index, header in keep:
+            value = row[index]
+            if header == 'socials':
+                try:
+                    parsed = json.loads(value) if isinstance(value, str) else value
+                    value = [{'platform': str(item.get('platform') or ''), 'username': str(item.get('username') or item.get('identifier') or '')}
+                             for item in (parsed or [])[:10] if isinstance(item, dict)] if isinstance(parsed, list) else ''
+                except Exception:
+                    value = ''
+            clean.append(value)
+        if table_name == 'hub':
+            inline = str(row[cookie_json_index] or '') if cookie_json_index >= 0 else ''
+            cookie_file = str(row[cookie_file_index] or '') if cookie_file_index >= 0 else ''
+            clean.append(len(inline) > 10 or (len(cookie_file) > 10 and cookie_file.startswith('http')))
+        rows.append(clean)
+    return {'headers': output_headers, 'data': rows, 'count': len(rows), 'success': True}
+
+
+def _build_cached_bootstrap(user_id):
+    cached = _build_cached_appdata(user_id)
+    app_data = cached.get('appData') or {}
+    data = {name: _sanitize_bootstrap_table(app_data.get(name), name)
+            for name in ('projects', 'hub', 'settings', 'limits', 'template')}
+    return {
+        'success': True,
+        'user': cached.get('user'),
+        'appData': data,
+        'data': data,
+        'needsVerification': cached.get('needsVerification', False),
+        'cached': True,
+    }
+
+
 class ExternalApisHandler:
     def __init__(self):
         self.APPSCRIPT_URL = os.getenv('APPSCRIPT_URL')
@@ -203,7 +271,8 @@ class ExternalApisHandler:
         """Parse JSON response safely, handling empty bodies and non-200 status codes."""
         _ctype = (response.headers.get('Content-Type') or '')
         _preview = (response.text or '')[:300]
-        _details = {'httpStatus': response.status_code, 'contentType': _ctype, 'bodyPreview': _preview}
+        _details = {'httpStatus': response.status_code, 'contentType': _ctype, 'bodyPreview': _preview,
+                    'cfRay': response.headers.get('cf-ray', '')}
         if response.status_code != 200:
             self.logger.warning(f"Non-200 response from AppScript: {response.status_code}")
             return {'error': f'Server returned status {response.status_code}', 'success': False, 'details': _details}
@@ -414,6 +483,7 @@ class ExternalApisHandler:
             req_uid = _extract_user_id(token)
             force = str(function_data.get('forceRefresh', '')).lower() in ('true', '1', 'yes')
             is_read = function_name in ('updateAppData', 'getAppDataLite')
+            is_bootstrap = function_name == 'getCampaignBootstrap'
             
             # Validate campaign creation — file + metadata in one pass
             if function_name == 'createNewCampaign':
@@ -447,6 +517,13 @@ class ExternalApisHandler:
                             self.logger.info(f"[Backend] CACHE HIT for validateUserToken")
                             return result
                         _TOKEN_CACHE.pop(token, None)
+
+            # Campaign screens need only a small, secret-free bundle. Serve it
+            # from the shared full-data cache when possible; never replace that
+            # cache with the reduced bootstrap payload.
+            if is_bootstrap and req_uid and not force and _cached_appdata_ready(req_uid):
+                self.logger.info(f"[Backend] Campaign bootstrap CACHE HIT for user {req_uid}")
+                return _build_cached_bootstrap(req_uid)
 
             # Layer 2 (read path): serve appData from the SHARED per-user cache
             # unless forced (manual "Get Update") or the cache is cold. Concurrent
@@ -529,7 +606,7 @@ class ExternalApisHandler:
                         _TOKEN_CACHE[token] = (time.time() + _TOKEN_CACHE_TTL, result)
                     # Write/read succeeded: refresh-and-recache that user's tables
                     # so the next getter reads fresh data from cache.
-                    if result.get('success') and result.get('appData') is not None and result_user_id:
+                    if result.get('success') and result.get('appData') is not None and result_user_id and not is_bootstrap:
                         _set_app_data(result_user_id, result.get('user'), result.get('needsVerification'), result.get('appData'), result.get('availableServer'))
                         self.logger.info(f"[Backend] AppData cached for user {result_user_id} after {function_name}")
                     # Mutations that do NOT return fresh appData (e.g. updateSetting)

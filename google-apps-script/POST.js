@@ -2364,13 +2364,14 @@ function handleBackendFunction(params) {
     // getAppDataLite already returns the light appData bundle (projects carry pointers
     // only, no heavy inline responses). getProjectResponses returns a single project's
     // responses on demand. Both skip the heavy validateUserToken rebuild.
-    if (params.functionName === "getAppDataLite" || params.functionName === "getProjectResponses") {
+    if (params.functionName === "getAppDataLite" || params.functionName === "getProjectResponses" || params.functionName === "getCampaignBootstrap") {
       const isLite = params.functionName === "getAppDataLite";
+      const isBootstrap = params.functionName === "getCampaignBootstrap";
       Logger.log(`[api][${traceId}] hbf using lightweight response dur_ms=${Date.now() - _hbfStart} fn=${params.functionName}`);
       return createJsonResponse({
         success: backendFunctionResult.success,
         user: backendFunctionResult.user,
-        appData: isLite ? backendFunctionResult.data : undefined,
+        appData: (isLite || isBootstrap) ? backendFunctionResult.data : undefined,
         needsVerification: backendFunctionResult.needsVerification,
         data: backendFunctionResult.data,
         error: backendFunctionResult.error,
@@ -2393,6 +2394,7 @@ function handleBackendFunction(params) {
       "validateCampaignEmails", "enrichCampaignLeads", "personalizeCampaignEmails",
       "executeCampaign", "pauseCampaign", "resumeCampaign",
       "updateSetting", "runCampaignPipeline",
+      "logout",
       "createTicket", "getTickets", "updateTicket",
       "getChatContext", "getUserSupportContext", "saveChatContext",
       "shootEmails", "composeAIMessage", "getShootHistory",
@@ -2462,6 +2464,7 @@ function backendMultiFunction(params) {
     logout: () => handleLogout(params),
     updateAppData: () => updateAppData(params),
     getAppDataLite: () => getAppDataLite(params),
+    getCampaignBootstrap: () => getCampaignBootstrap(params),
 
     // PROJECTS
     verifyTelegramNotification: () => verifyTelegramNotification(params),
@@ -2984,7 +2987,7 @@ function handleLogout(params) {
       Logger.log("Remaining valid tokens:", tokens.length);
 
       // Update tokens in sheet
-      userSheet.getRange(userRow.rowIndex, tokenColumnIndex + 1)
+      userSheet.getRange(userRow.indices[0], tokenColumnIndex + 1)
         .setValue(JSON.stringify(tokens));
 
       return createJsonResponse({
@@ -3388,6 +3391,47 @@ function getAppDataLite(params) {
       success: false,
       error: error.message || "Failed to load app data"
     };
+  }
+}
+
+function getCampaignBootstrap(params) {
+  const startTime = Date.now();
+  try {
+    const userId = params.userId;
+    const userRole = params.userRole;
+    if (!userId) throw new Error('User ID is required');
+    const userRow = getRowsByColumn('user', 'userId', userId);
+    if (!userRow.success || !userRow.count) throw new Error('User not found');
+    const headers = userRow.headers;
+    const user = userRow.data[0];
+    const userResponse = {
+      id: userId,
+      userId: userId,
+      email: user[headers.indexOf('email')],
+      username: user[headers.indexOf('username')],
+      role: userRole,
+      verifyStatus: user[headers.indexOf('verifyStatus')] || 'FALSE',
+      darkMode: user[headers.indexOf('darkMode')] || 'FALSE',
+      twoFactorAuth: user[headers.indexOf('twoFactorAuth')] || 'FALSE',
+      autoVerifySessions: user[headers.indexOf('autoVerifySessions')] || 'FALSE',
+      searchParams: user[headers.indexOf('searchParams')] || '',
+      verificationIntervalHours: parseInt(user[headers.indexOf('verificationIntervalHours')]) || 1,
+      balance: user[headers.indexOf('balance')] || '0.00',
+      plan: user[headers.indexOf('plan')] || 'FREE',
+      planExpiry: user[headers.indexOf('planExpiry')] || '',
+      usage: user[headers.indexOf('usage')] || ''
+    };
+    const data = buildCampaignBootstrapData(userId, userRole);
+    Logger.log(`[getCampaignBootstrap] completed in ${Date.now() - startTime}ms`);
+    return {
+      success: true,
+      user: userResponse,
+      data: data,
+      needsVerification: userResponse.verifyStatus === 'FALSE' || !userResponse.verifyStatus
+    };
+  } catch (error) {
+    Logger.log(`[getCampaignBootstrap] failed in ${Date.now() - startTime}ms: ${error.message}`);
+    return { success: false, error: error.message || 'Failed to load campaign data' };
   }
 }
 

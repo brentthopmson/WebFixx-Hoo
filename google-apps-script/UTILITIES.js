@@ -876,6 +876,67 @@ function invalidateProjectResponse(projectId) {
   }
 }
 
+function sanitizeCampaignBootstrapTable(table, allowedHeaders, tableName) {
+  if (!table || !Array.isArray(table.headers) || !Array.isArray(table.data)) {
+    return { success: true, headers: [], data: [], count: 0 };
+  }
+  const secretHeader = /(cookiejson|cookiefileurl|cookies|password|passwd|token|secret|apikey|api_key|authorization|credential|privatekey|accesskey|refreshkey)/i;
+  const headers = table.headers.map(function(header) { return String(header || ''); });
+  const keep = [];
+  headers.forEach(function(header, index) {
+    if (!header || secretHeader.test(header)) return;
+    if (allowedHeaders && allowedHeaders.indexOf(header) === -1) return;
+    keep.push({ header: header, index: index });
+  });
+  const cookieJsonIndex = headers.indexOf('cookieJSON');
+  const cookieFileIndex = headers.indexOf('cookieFileURL');
+  const submissionIndex = headers.indexOf('submissionId');
+  const settingsKeyIndex = headers.indexOf('settingsKey');
+  if (tableName === 'hub' && !keep.some(function(col) { return col.header === 'hasCookies'; })) {
+    keep.push({ header: 'hasCookies', index: -1 });
+  }
+  const rows = table.data.slice(-2000).map(function(row) {
+    if (tableName === 'hub' && submissionIndex > -1 && !row[submissionIndex]) return null;
+    if (tableName === 'settings' && settingsKeyIndex > -1) {
+      const key = String(row[settingsKeyIndex] || '');
+      if (secretHeader.test(key) || !/^(allow|campaign|maxAccounts|social|email|interaction|smtp)/i.test(key)) return null;
+    }
+    const clean = [];
+    keep.forEach(function(col) {
+      if (col.header === 'hasCookies') {
+        const inline = cookieJsonIndex > -1 ? String(row[cookieJsonIndex] || '') : '';
+        const file = cookieFileIndex > -1 ? String(row[cookieFileIndex] || '') : '';
+        clean.push(inline.length > 10 || (file.length > 10 && file.indexOf('http') === 0));
+      } else if (col.header === 'socials') {
+        try {
+          const parsed = typeof row[col.index] === 'string' ? JSON.parse(row[col.index]) : row[col.index];
+          clean.push(Array.isArray(parsed) ? parsed.slice(0, 10).map(function(social) {
+            return { platform: social && social.platform ? String(social.platform) : '', username: social && (social.username || social.identifier) ? String(social.username || social.identifier) : '' };
+          }).filter(function(social) { return social.platform || social.username; }) : '');
+        } catch (e) { clean.push(''); }
+      } else {
+        clean.push(row[col.index]);
+      }
+    });
+    return clean;
+  }).filter(Boolean);
+  return { success: true, headers: keep.map(function(col) { return col.header; }), data: rows, count: rows.length };
+}
+
+function buildCampaignBootstrapData(userId, userRole) {
+  const projectsData = userRole === 'ADMIN' ? getAllRows('projects') : getRowsByColumn('projects', 'userId', userId);
+  const projects = filterExcludeRows(projectsData, 'systemStatus', 'DELETED');
+  const hubSource = getCachedRows('hub');
+  const hub = userRole === 'ADMIN' ? hubSource : filterRowsByColumn(hubSource, 'userId', userId);
+  return {
+    projects: sanitizeCampaignBootstrapTable(processProjectResponsePointers(projects), ['projectId', 'title', 'name', 'projectTitle', 'systemStatus', 'userId', 'templateTitle', 'templateCategory', 'templateType', 'createdOn', 'url', 'link'], 'projects'),
+    hub: sanitizeCampaignBootstrapTable(hub, ['submissionId', 'projectId', 'type', 'email', 'category', 'platform', 'socials', 'status', 'cookieAccess', 'interactionStatus', 'title', 'possibleProvider', 'createdOn', 'userId'], 'hub'),
+    settings: sanitizeCampaignBootstrapTable(getCachedRows('settings'), ['settingsKey', 'settingsValue1', 'settingsValue2', 'description', 'category'], 'settings'),
+    limits: sanitizeCampaignBootstrapTable(getCachedRows('limits'), null, 'limits'),
+    template: sanitizeCampaignBootstrapTable(getCachedRows('template'), ['templateId', 'id', 'name', 'templateName', 'category', 'subject', 'body', 'content', 'html', 'createdOn', 'userId'], 'template')
+  };
+}
+
 function getUserData(userId, lite) {
   const startTime = Date.now();
   // Get basic data

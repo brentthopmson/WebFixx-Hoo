@@ -37,6 +37,13 @@ This document outlines the interconnected components of the WebFixx ecosystem an
 4.  **Google Apps Script** performs database operations on **Google Sheets** and, if needed, calls **offline-headless-webfixx** for serverless processing.
 5.  Results are returned back through the chain to the User.
 
+## Campaign Bootstrap & Client Sessions
+
+- `getCampaignBootstrap` is the lightweight authenticated read used by CRF-HTML and Recession-HTML. It returns only active-project metadata, eligible hub-account metadata, campaign settings, plan limits and templates.
+- Hub account rows never include `cookieJSON` or `cookieFileURL`; a boolean `hasCookies` preserves campaign eligibility without exposing session secrets.
+- Flask can build the same sanitized bundle directly from the shared per-user Apps Script cache. Bootstrap reads never overwrite the full mother-app cache.
+- CRF/RAP persist a token-bearing hub session tied to the local app user. Passwords are not stored. Explicit disconnect calls the existing hub `logout` function and clears client state.
+
 ## Graphify Status
 - **Instance**: Initialized in `WebFixx-Hoo`.
 - **Scope**: Currently mapping `WebFixx-Hoo` (Python) and its internal `google-apps-script` (JS).
