@@ -1012,6 +1012,13 @@ function createNewCampaign(params) {
       // DM to all CSV profiles flag
       shouldSendMessage: parsedStrategy.shouldSendMessage || false,
 
+      // Comment policy toggles MUST live in `settings` (the engine and the UI
+      // both read that column — the `context` column is not authoritative).
+      // Persist them at creation so later partial edits cannot silently drop
+      // a choice the user made when the campaign was created.
+      requireAiForComments: parsedStrategy.requireAiForComments === true || String(parsedStrategy.requireAiForComments || '').toLowerCase() === 'true',
+      targetedComments: parsedStrategy.targetedComments === true || String(parsedStrategy.targetedComments || '').toLowerCase() === 'true',
+
       // Campaign duration (days) ΓÇö bounded during creation by SETTINGS.campaignMaxDurationDays
       durationDays: (function() {
         var maxSetting = parseInt(getSettingValue("campaignMaxDurationDays"), 10);
@@ -1651,6 +1658,22 @@ function updateCampaign(params) {
             if (!Object.prototype.hasOwnProperty.call(incoming, mergeKey)) continue;
             if (incoming[mergeKey] === undefined) continue;
             mergedSettings[mergeKey] = incoming[mergeKey];
+          }
+          // MIGRATION: older rows stored the comment-policy toggles only in the
+          // context column. Copy them into settings on the next save so the
+          // engine (which reads settings) keeps honoring the original choice.
+          for (var policyKey of ["requireAiForComments", "targetedComments"]) {
+            if (mergedSettings[policyKey] !== undefined) continue;
+            try {
+              var ctxIdx = exHeaders.indexOf("context");
+              var ctxRawValue = ctxIdx >= 0 ? existingResult.data[0][ctxIdx] : null;
+              var legacyContext = typeof ctxRawValue === "string" ? JSON.parse(ctxRawValue) : (ctxRawValue || {});
+              if (legacyContext && legacyContext[policyKey] !== undefined) {
+                mergedSettings[policyKey] = legacyContext[policyKey];
+              }
+            } catch (ctxErr) {
+              Logger.log("updateCampaign context policy migration notice: " + ctxErr.message);
+            }
           }
           if (incoming && incoming.durationDays !== undefined) {
             var maxDurSetting = parseInt(getSettingValue("campaignMaxDurationDays"), 10);
