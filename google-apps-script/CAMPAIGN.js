@@ -1015,7 +1015,11 @@ function createNewCampaign(params) {
       // Comment policy toggles MUST live in `settings` (the engine and the UI
       // both read that column — the `context` column is not authoritative).
       // Persist them at creation so later partial edits cannot silently drop
-      // a choice the user made when the campaign was created.
+      // a choice the user made when the campaign was created. allowComments
+      // defaults ON for backward compatibility with every existing campaign.
+      allowComments: parsedStrategy.allowComments === undefined || parsedStrategy.allowComments === null || String(parsedStrategy.allowComments).trim() === ''
+        ? true
+        : (parsedStrategy.allowComments === true || String(parsedStrategy.allowComments).toLowerCase() === 'true'),
       requireAiForComments: parsedStrategy.requireAiForComments === true || String(parsedStrategy.requireAiForComments || '').toLowerCase() === 'true',
       targetedComments: parsedStrategy.targetedComments === true || String(parsedStrategy.targetedComments || '').toLowerCase() === 'true',
 
@@ -1662,7 +1666,7 @@ function updateCampaign(params) {
           // MIGRATION: older rows stored the comment-policy toggles only in the
           // context column. Copy them into settings on the next save so the
           // engine (which reads settings) keeps honoring the original choice.
-          for (var policyKey of ["requireAiForComments", "targetedComments"]) {
+          for (var policyKey of ["allowComments", "requireAiForComments", "targetedComments"]) {
             if (mergedSettings[policyKey] !== undefined) continue;
             try {
               var ctxIdx = exHeaders.indexOf("context");
@@ -1670,6 +1674,10 @@ function updateCampaign(params) {
               var legacyContext = typeof ctxRawValue === "string" ? JSON.parse(ctxRawValue) : (ctxRawValue || {});
               if (legacyContext && legacyContext[policyKey] !== undefined) {
                 mergedSettings[policyKey] = legacyContext[policyKey];
+              } else if (policyKey === "allowComments") {
+                // Existing campaigns always allowed comments before this switch
+                // existed — preserve their behavior unless the user opts out.
+                mergedSettings.allowComments = true;
               }
             } catch (ctxErr) {
               Logger.log("updateCampaign context policy migration notice: " + ctxErr.message);
