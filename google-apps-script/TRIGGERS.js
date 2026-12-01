@@ -99,6 +99,9 @@ function checkAndResumeRestingCampaigns() {
 
         if (now >= restUntil) {
           Logger.log("[campaign-recovery] Auto-resuming " + status + " campaign " + campaignId);
+          var prevRestReason = settings.restReason || "";
+          var prevRestDetail = settings.restDetail || "";
+          var prevRestSetAt = settings.restSetAt || "";
           delete settings.restUntil;
           delete settings.restReason;
           delete settings.restSetAt;
@@ -108,11 +111,25 @@ function checkAndResumeRestingCampaigns() {
             settings: JSON.stringify(settings),
             status: "paused"
           });
-          try { resumeCampaign({ campaignId: campaignId }); } catch (re) {
-            Logger.log("[campaign-recovery] resumeCampaign failed for " + campaignId + ": " + re.message);
-            // Set a retry rest so trigger picks it up again
+          try {
+            var resumeResult = resumeCampaign({
+              campaignId: campaignId,
+              prevRestReason: prevRestReason,
+              prevRestDetail: prevRestDetail,
+              prevRestSetAt: prevRestSetAt
+            });
+            // Returned failures (completed, concurrency limit, dispatch failure)
+            // already wrote their own state inside resumeCampaign. Only a thrown
+            // exception needs the retry rest below.
+          } catch (re) {
+            Logger.log("[campaign-recovery] resumeCampaign failed for " + campaignId + ": " + (re && re.message));
+            // Set a retry rest so trigger picks it up again, preserving real cause.
             settings.restUntil = Date.now() + 5 * 60 * 1000;
-            settings.restReason = "resume_retry";
+            settings.restReason = prevRestReason || "resume_retry";
+            if (prevRestDetail && !settings.restDetail) settings.restDetail = prevRestDetail;
+            settings.lastResumeError = String((re && re.message) || "resume_failed").slice(0, 180);
+            settings.lastResumeErrorAt = new Date().toISOString();
+            settings.restSetAt = prevRestSetAt || new Date().toISOString();
             auditCampaignStatus(campaignId, "resting", "gas-resume-retry", settings);
             setMultipleCellDataByColumnSearch("campaigns", "campaignId", campaignId, {
               settings: JSON.stringify(settings),

@@ -1890,6 +1890,11 @@ function resumeCampaign(params) {
         resumeSettings = typeof rawS === "string" ? JSON.parse(rawS) : (rawS || {});
       }
     } catch (e) { resumeSettings = {}; }
+    // Preserve the real rest cause (e.g. hourly_rate_limit) across resume
+    // dispatch failures so the UI never loses why the campaign was resting.
+    var prevRestReason = String(params.prevRestReason || resumeSettings.restReason || "");
+    var prevRestDetail = String(params.prevRestDetail || resumeSettings.restDetail || "");
+    var prevRestSetAt = String(params.prevRestSetAt || resumeSettings.restSetAt || "");
     delete resumeSettings.restUntil;
     delete resumeSettings.restReason;
     delete resumeSettings.restSetAt;
@@ -1968,21 +1973,26 @@ function resumeCampaign(params) {
           shortDispatchMsg = "Resume failed: engine server is offline or unreachable. Start the engine and retry.";
         }
         resumeSettings.lastEngineError = shortDispatchMsg;
+        resumeSettings.lastResumeError = shortDispatchMsg;
+        resumeSettings.lastResumeErrorAt = new Date().toISOString();
         // Preserve the pre-existing stop reason; only set a fallback when none exists.
-        if (!resumeSettings.restReason) resumeSettings.restReason = "resume_dispatch_failed";
+        if (!resumeSettings.restReason) resumeSettings.restReason = prevRestReason || "resume_dispatch_failed";
+        if (!resumeSettings.restDetail && prevRestDetail) resumeSettings.restDetail = prevRestDetail;
         // A failed resume dispatch (no eligible engine) is a transient engine
         // condition — rest with a cooldown so the trigger retries automatically.
         var resumeRestMin = parseInt(getSettingValue("campaignRestErrorMinutes"), 10);
         if (!(resumeRestMin > 0)) resumeRestMin = 15;
         resumeSettings.restUntil = Date.now() + resumeRestMin * 60 * 1000;
-        resumeSettings.restSetAt = new Date().toISOString();
+        resumeSettings.restSetAt = prevRestSetAt || new Date().toISOString();
         auditCampaignStatus(campaignId, "resting", "gas-resume-dispatch-failed", resumeSettings);
         setMultipleCellDataByColumnSearch("campaigns", "campaignId", campaignId, {
           status: "resting",
           settings: JSON.stringify(resumeSettings),
           updatedOn: new Date().toISOString()
         });
-      } catch (revertErr) {}
+      } catch (revertErr) {
+        Logger.log("[resumeCampaign] Failed to persist dispatch-failure rest for " + campaignId + ": " + (revertErr && revertErr.message));
+      }
       return {
         success: false,
         error: resumeSettings.lastEngineError || "Resume failed: engine server is offline or unreachable.",
@@ -2131,6 +2141,8 @@ function checkAndPauseDeadEngineCampaign(campaignId, campaign) {
       if (!(restMin > 0)) restMin = 15;
       settings.restUntil = Date.now() + restMin * 60 * 1000;
       settings.restReason = "engine_dead";
+      settings.lastResumeError = reasonMsg;
+      settings.lastResumeErrorAt = new Date().toISOString();
       settings.restSetAt = new Date().toISOString();
 
       auditCampaignStatus(campaignId, "resting", "gas-watchdog-dead-engine", settings);
